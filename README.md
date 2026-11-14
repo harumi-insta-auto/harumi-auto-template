@@ -2,7 +2,7 @@
 
 note記事**『Claude Codeで毎日のインスタ投稿を自動化』の付録B**から参照される、コード一式です。
 
-Instagram に **毎日決まった時刻に自動で投稿する**仕組みが、Pythonファイル8本と
+Instagram に **毎日決まった時刻に自動で投稿する**仕組みが、Pythonファイル9本と
 GitHub Actionsのワークフロー2本でできています。
 
 ---
@@ -26,13 +26,14 @@ GitHub Actionsのワークフロー2本でできています。
 │   └── weekly_analytics.yml    … 週1回の数字収集の手順書（第7章）
 ├── content_generator.py        … 投稿の中身（文章＋画像）を作る（第4章）
 ├── episodes.py                 … 投稿文に書いてよい「実際に起きたこと」の一覧（第4章）
+├── carousel_chapters.py        … カルーセル（複数枚の投稿）の中身と設定（任意・使わなくても動く）
 ├── instagram_poster.py         … Instagramに投稿する（第3章）
 ├── notify.py                   … 失敗したときにメールで知らせる（第5章）
 ├── analytics_fetcher.py        … 数字を取ってくる（第7章）
 ├── analytics_report.py         … 数字をレポートにまとめる（第7章）
 ├── email_report.py             … レポートをメールで送る（第7章）
 ├── validation/validate.py      … 4つの疎通テストをまとめて実行する（第3章）
-├── tests/                      … 文章の整え方のテスト（API を使わない）
+├── tests/                      … 文章の整え方とカルーセルのテスト（API を使わない）
 └── requirements.txt            … 必要な部品の一覧
 ```
 
@@ -43,7 +44,7 @@ GitHub Actionsのワークフロー2本でできています。
 このリポジトリは**テンプレート**なので、アカウントの中身にあたる部分は
 **空欄（プレースホルダ）にしてあります。** 記入例は `（例：…）` の形で添えてあります。
 
-`content_generator.py` と `episodes.py` の中で、`★ここも書き換える場所です` と書かれた箇所を探してください。
+`content_generator.py` と `episodes.py`（カルーセルを使うなら `carousel_chapters.py` も）の中で、`★ここも書き換える場所です` と書かれた箇所を探してください。
 
 | 書き換える場所 | 何を書くか |
 |---|---|
@@ -59,6 +60,7 @@ GitHub Actionsのワークフロー2本でできています。
 | `ALLOWED_HOURS` / `LIFE_HOURS_NOTE` | 文章に出してよい時刻 |
 | `REAL_EPISODES`（`episodes.py`） | **実際に起きたことの一覧**。ここに無い過去の出来事は書かせない |
 | `_fallback_content()` | 予備の文章（AIの生成が失敗した日に使われる） |
+| `CAROUSEL_START` ほか（`carousel_chapters.py`） | **任意**。カルーセルを出す日・曜日・回ごとの中身。`"YYYY-MM-DD"` のままなら出ない |
 
 ### 📐 文章と見出しの整え方
 
@@ -74,6 +76,7 @@ GitHub Actionsのワークフロー2本でできています。
 python tests/test_wrap_caption.py
 python tests/test_wrap_headline.py
 python tests/test_year_guard.py
+python tests/test_carousel.py
 ```
 
 ### 📝 `episodes.py` ── AIに、渡していない過去を書かせないために
@@ -99,6 +102,23 @@ AIに「具体的な情景や数字を1つは入れて」と頼み、同時に�
 ```bash
 python episodes.py > docs/実際に起きたこと.md
 ```
+
+### 📚 `carousel_chapters.py` ── 資料を1回ずつカルーセルで出す（任意）
+
+noteの記事や資料を「1回ぶんずつ」に分けて、決まった曜日の朝の枠に、
+スライド数枚のカルーセルで出す部品です。**使わない人は何も書き換えなくてかまいません**
+（`CAROUSEL_START` が `"YYYY-MM-DD"` のままなら、毎回ふつうの投稿です）。
+
+- スライドの文章は**AIに書かせません**。あなたが確かめた文だけを、回ごとにファイルに書きます
+- 何回目かは日付だけで決まり、最後まで行ったら第1回に戻ります
+- **中身を書いていない回の日**と、**記事の URL（`PART_URLS`）が無い回の日**は、ふつうの投稿に戻ります。
+  確かめた回から少しずつ足していけます
+- 回を足したら `python tests/test_carousel.py` で、字があふれていないか確かめてください
+- 画像は1枚目の表紙・本文・最後の案内の3種類で、色とアカウント名はふつうの投稿と同じ設定を使います
+
+> 💬 Claude Codeへの頼み方の例：
+> 「この記事を5回に分けて、carousel_chapters.py の形でカルーセルの中身を書く案を出してください。
+> 記事に書いていないことは足さないでください。案は私が確かめてから入れます。」
 
 ### ⏰ 投稿時刻を変えるとき — 直す場所は5つあります
 

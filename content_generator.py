@@ -29,16 +29,19 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import textwrap
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+import carousel_chapters as carousel_cfg
+from carousel_chapters import CAROUSEL_CHAPTERS, PART_URLS
 from episodes import EPISODE_KEYS, episode_years, episodes_prompt_block
 
 ROOT = Path(__file__).parent
@@ -1631,7 +1634,8 @@ def format_post_text(caption: str, hashtags: list[str]) -> str:
     return f"{caption.strip()}\n\n.\n.\n.\n{tags}"
 
 
-def write_post_json(content: dict, image_path: Path) -> None:
+def write_post_json(content: dict, image_path: Path,
+                    images: list[Path] | None = None) -> None:
     caption = content["caption"]
     hashtags = content["hashtags"]
     post_text = format_post_text(caption, hashtags)
@@ -1644,10 +1648,12 @@ def write_post_json(content: dict, image_path: Path) -> None:
         "hashtags": hashtags,
         "post_text": post_text,
         "image": Path(image_path).name,
-        "media_type": "IMAGE",
+        "media_type": "CAROUSEL" if images else "IMAGE",
         "pillar": content["pillar"],
         "mood": content["mood"],
     }
+    if images:
+        payload["images"] = [Path(p).name for p in images]
     (OUT_DIR / "post.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8",
     )
@@ -1655,6 +1661,160 @@ def write_post_json(content: dict, image_path: Path) -> None:
     print(post_text)
     print("=" * 50)
     print(f"\n✅ 出力先: {OUT_DIR}/  (柱{content['pillar']} / mood={content['mood']})")
+
+
+# ==========================================================================
+# カルーセル（複数枚の投稿）
+#   中身と設定は carousel_chapters.py に書きます（★書き換える場所はあちら）。
+#   CAROUSEL_START の日から、決まった曜日の朝の枠（"A"）だけ、第1回から順に出して、
+#   最後まで行ったら第1回に戻ります。何回目かは日付だけで決まるので、状態を持ちません。
+#   中身の無い回の日・記事の URL が無い回の日は、ふつうの投稿に戻ります。
+# ==========================================================================
+CAROUSEL_BODY_SIZE = 62   # 本文の字の大きさ。1行は全角16字くらいまで入ります
+
+
+def _carousel_start():
+    """第1回を出す日。"YYYY-MM-DD" のまま（未設定）なら None。"""
+    try:
+        return datetime.strptime(carousel_cfg.CAROUSEL_START, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def carousel_chapter_no(date: datetime) -> int | None:
+    """その日に回ってくる回の番号。カルーセルの曜日でなければ None。"""
+    start = _carousel_start()
+    weekdays = carousel_cfg.CAROUSEL_WEEKDAYS
+    day = date.date()
+    if start is None or day < start or day.weekday() not in weekdays:
+        return None
+    n = sum(1 for i in range((day - start).days)
+            if (start + timedelta(days=i)).weekday() in weekdays)
+    return n % max(carousel_cfg.CAROUSEL_TOTAL, 1) + 1
+
+
+def pick_carousel(date: datetime, slot: str) -> tuple[int, dict] | None:
+    """今回カルーセルを出すなら (回の番号, 中身)。ふつうの投稿なら None。"""
+    if slot != "A":
+        return None
+    no = carousel_chapter_no(date)
+    chapter = CAROUSEL_CHAPTERS.get(no) if no else None
+    if not chapter or chapter["part"] not in PART_URLS:
+        return None
+    return no, chapter
+
+
+def carousel_caption(no: int, chapter: dict) -> str:
+    """キャプションの固定文面。1行20字くらいまで（URL の行だけ例外）。"""
+    unit = carousel_cfg.CAROUSEL_UNIT
+    text = (
+        f"{carousel_cfg.CAROUSEL_SERIES_NAME}\n"
+        f"第{no}{unit}「{chapter['title']}」\n"
+        "\n"
+        "▼ 続きはこちら\n"
+        "（プロフィールのリンクからも\n"
+        "読めます）\n"
+        f"{PART_URLS[chapter['part']]}"
+    )
+    footer = carousel_cfg.CAROUSEL_CAPTION_FOOTER.strip()
+    return f"{text}\n\n{footer}" if footer else text
+
+
+def carousel_hashtags() -> list[str]:
+    return list(carousel_cfg.CAROUSEL_HASHTAGS) or list(CORE_HASHTAGS)
+
+
+def _slide_base() -> tuple[Image.Image, ImageDraw.ImageDraw]:
+    """どのスライドにも共通の土台（背景とアカウント名）。"""
+    img = gradient_background(CANVAS_W, CANVAS_H, BASE, BASE_DARK)
+    draw = ImageDraw.Draw(img)
+    handle_font = load_font(34, bold=True)
+    pad_x, pad_y = 28, 14
+    hb = draw.textbbox((0, 0), BRAND_HANDLE, font=handle_font)
+    hw, hh = hb[2] - hb[0], hb[3] - hb[1]
+    draw.rounded_rectangle((60, 60, 60 + hw + pad_x * 2, 60 + hh + pad_y * 2),
+                           radius=(hh + pad_y * 2) // 2, fill=ACCENT)
+    draw.text((60 + pad_x, 60 + pad_y - hb[1]), BRAND_HANDLE, font=handle_font, fill=BASE)
+    return img, draw
+
+
+def _slide_footer(draw: ImageDraw.ImageDraw, no: int, pos: str = "") -> None:
+    foot_font = load_font(30, bold=True)
+    y = CANVAS_H - 100
+    draw.text((64, y), f"{carousel_cfg.CAROUSEL_SERIES_NAME} 第{no}{carousel_cfg.CAROUSEL_UNIT}",
+              font=foot_font, fill=TEXT_SUB)
+    draw.text((CANVAS_W - 64 - draw.textlength(pos, font=foot_font), y), pos,
+              font=foot_font, fill=TEXT_SUB)
+
+
+def _paste_character(img: Image.Image, mood: str, scale: float) -> None:
+    char = get_character(mood)
+    if char is None:   # キャラ画像が無くても、文字だけで作れる
+        return
+    target_h = int(CANVAS_W * scale)
+    char = char.resize((int(char.width * target_h / char.height), target_h), Image.LANCZOS)
+    img.paste(char, (CANVAS_W - char.width + 40, CANVAS_H - char.height + 30), char)
+
+
+def render_carousel_cover(no: int, chapter: dict, total: int, out_path: Path) -> None:
+    img, draw = _slide_base()
+    _paste_character(img, chapter["mood"], 0.56)
+    draw.text((64, 210), carousel_cfg.CAROUSEL_SERIES_NAME, font=load_font(44, bold=True), fill=TEXT_SUB)
+    draw.text((64, 290), f"第{no}{carousel_cfg.CAROUSEL_UNIT}", font=load_font(56, bold=True), fill=ACCENT)
+    head_font = load_font(92, bold=True)
+    y = 400
+    for ln in chapter["title_lines"]:
+        draw.text((64, y), ln, font=head_font, fill=WHITE)
+        y += 124
+    img.convert("RGB").save(out_path, "PNG")
+
+
+def render_carousel_page(no: int, head: str, body: list[str], page: int, total: int,
+                         out_path: Path) -> None:
+    img, draw = _slide_base()
+    draw.rounded_rectangle((64, 216, 76, 306), radius=6, fill=ACCENT)
+    draw.text((98, 208), head, font=load_font(70, bold=True), fill=WHITE)
+    body_font = load_font(CAROUSEL_BODY_SIZE)
+    y = 410
+    for ln in body:
+        if ln:
+            draw.text((64, y), ln, font=body_font, fill=WHITE)
+            y += 104
+        else:
+            y += 60
+    _slide_footer(draw, no, f"{page} / {total}")
+    img.convert("RGB").save(out_path, "PNG")
+
+
+def render_carousel_last(no: int, chapter: dict, total: int, out_path: Path) -> None:
+    img, draw = _slide_base()
+    _paste_character(img, chapter["mood"], 0.42)
+    head_font = load_font(70, bold=True)
+    body_font = load_font(48)
+    y = 210
+    for head, lines in carousel_cfg.CAROUSEL_LAST_SLIDE[:2]:
+        draw.text((64, y), head.format(part=chapter["part"]), font=head_font, fill=ACCENT)
+        y += 106
+        for ln in lines:
+            draw.text((64, y), ln.format(part=chapter["part"]), font=body_font, fill=WHITE)
+            y += 76
+        y += 60
+    _slide_footer(draw, no)  # 右下はキャラが立つのでページ数を出さない
+    img.convert("RGB").save(out_path, "PNG")
+
+
+def render_carousel(no: int, chapter: dict) -> list[Path]:
+    """全スライドを書き出す（表紙＋本文＋最後の案内）。Instagram の上限は10枚。"""
+    for old in OUT_DIR.glob("slide_*.png"):
+        old.unlink()
+    total = len(chapter["slides"]) + 2
+    paths = [OUT_DIR / f"slide_{i:02d}.png" for i in range(1, total + 1)]
+    render_carousel_cover(no, chapter, total, paths[0])
+    for i, (head, body) in enumerate(chapter["slides"]):
+        render_carousel_page(no, head, body, i + 2, total, paths[i + 1])
+    render_carousel_last(no, chapter, total, paths[-1])
+    print(f"🖼  カルーセルを生成: 第{no}{carousel_cfg.CAROUSEL_UNIT}・{total}枚")
+    return paths
 
 
 # ==========================================================================
@@ -1694,6 +1854,22 @@ def main():
     kind = "休日" if is_weekend(date) else "平日"
     print(f"📅 {date.strftime('%Y-%m-%d')}（{wd}・{kind}）"
           f" {TIME_SLOTS[slot]['label']}枠 → 柱{pillar}（{PILLARS[pillar]['name']}）")
+
+    carousel = pick_carousel(date, slot)
+    if carousel:
+        no, chapter = carousel
+        print(f"📚 カルーセルの日：第{no}{carousel_cfg.CAROUSEL_UNIT}「{chapter['title']}」")
+        slides = render_carousel(no, chapter)
+        # ワークフローの JPEG 変換は post.png を前提にしているので、表紙を置いておく
+        shutil.copy(slides[0], OUT_DIR / "post.png")
+        if not args.dry_run:
+            write_post_json({
+                "caption": carousel_caption(no, chapter),
+                "hashtags": carousel_hashtags(),
+                "pillar": "carousel",
+                "mood": chapter["mood"],
+            }, slides[0], images=slides)
+        return
 
     content = generate_content(pillar, date, slot)
     out_png = OUT_DIR / "post.png"

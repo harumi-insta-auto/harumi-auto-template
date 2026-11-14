@@ -82,6 +82,7 @@ PRODUCT_TYPE_JP = {
     "REELS": "リール",
     "STORY": "ストーリー",
     "CAROUSEL_CONTAINER": "カルーセル",
+    "CAROUSEL_ALBUM": "カルーセル",
 }
 WEEKDAY_JP = {
     "Mon": "月", "Tue": "火", "Wed": "水", "Thu": "木",
@@ -294,7 +295,9 @@ def build_data_section(account_rows, media_rows) -> tuple[str, dict]:
     lines.append("")
 
     # --- ★A/Bテスト（このアカウント観測の主目的） ---
-    auto_posts = [p for p in posts if _slot_of(p) in AB_SLOTS]
+    # カルーセルは普通の投稿と中身が違うので、時間帯の比較には混ぜない
+    auto_posts = [p for p in posts if _slot_of(p) in AB_SLOTS
+                  and p.get("media_type") != "CAROUSEL_ALBUM"]
     by_slot: dict[str, list[dict]] = defaultdict(list)
     for p in auto_posts:
         by_slot[_slot_of(p)].append(p)
@@ -404,7 +407,9 @@ def build_data_section(account_rows, media_rows) -> tuple[str, dict]:
     # --- タイプ別（従属的：現状ほぼ FEED 一択） ---
     by_type: dict[str, list[dict]] = defaultdict(list)
     for p in posts:
-        by_type[p.get("media_product_type") or "?"].append(p)
+        # カルーセルも media_product_type は FEED なので media_type で分ける
+        kind = "CAROUSEL_ALBUM" if p.get("media_type") == "CAROUSEL_ALBUM" else p.get("media_product_type")
+        by_type[kind or "?"].append(p)
     if len(by_type) > 1:
         lines.append("## 投稿タイプ別（全期間）")
         lines.append("| タイプ | 本数 | 平均リーチ | 平均エンゲージ | 平均保存 |")

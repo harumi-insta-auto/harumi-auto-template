@@ -70,6 +70,7 @@ def create_media_container(
     caption: str = "",
     media_type: str = "IMAGE",
     share_to_feed: bool | None = None,
+    children: list[str] | None = None,
 ) -> str:
     """Instagram media container を作成し creation_id を返す"""
     print(f"🧱 Instagram media container 作成中... (media_type={media_type})")
@@ -103,6 +104,23 @@ def create_media_container(
         else:
             raise ValueError("STORIES requires image_url or video_url")
         # ストーリーズは caption 非対応
+
+    elif media_type == "CAROUSEL_ITEM":
+        if not image_url:
+            raise ValueError("CAROUSEL_ITEM requires image_url")
+        print(f"   image_url: {image_url}")
+        data["image_url"] = image_url
+        data["is_carousel_item"] = "true"
+
+    elif media_type == "CAROUSEL":
+        if not children:
+            raise ValueError("CAROUSEL requires children")
+        print(f"   children: {len(children)} 枚")
+        print(f"   caption length: {len(caption)} chars")
+        data["media_type"] = "CAROUSEL"
+        data["children"] = ",".join(children)
+        if caption:
+            data["caption"] = caption
 
     else:  # IMAGE (default)
         if not image_url:
@@ -210,6 +228,29 @@ def main():
     if not is_video and not image_url:
         print(f"❌ POST_IMAGE_URL が未設定です (media_type={media_type})")
         sys.exit(1)
+
+    # カルーセル：子を1枚ずつ作ってから、親に束ねて公開する
+    if media_type == "CAROUSEL":
+        image_urls = [u for u in os.environ.get("POST_IMAGE_URLS", "").split(",") if u]
+        if len(image_urls) != len(post.get("images", [])):
+            print(f"❌ POST_IMAGE_URLS の枚数が合いません "
+                  f"({len(image_urls)} 枚 / post.json {len(post.get('images', []))} 枚)")
+            sys.exit(1)
+        children = []
+        for url in image_urls:
+            child_id = create_media_container(
+                ig_user_id, access_token, image_url=url, media_type="CAROUSEL_ITEM",
+            )
+            wait_until_ready(child_id, access_token, max_wait_sec=WAIT_TIMEOUT_IMAGE)
+            children.append(child_id)
+        creation_id = create_media_container(
+            ig_user_id, access_token, children=children, media_type="CAROUSEL",
+            caption=post.get("post_text") or post.get("caption") or "",
+        )
+        wait_until_ready(creation_id, access_token, max_wait_sec=WAIT_TIMEOUT_IMAGE)
+        publish_media(ig_user_id, access_token, creation_id)
+        print(f"\n🎉 Instagram への自動カルーセル投稿が完了しました（{len(children)} 枚）")
+        return
 
     # キャプション
     if media_type == "STORIES":

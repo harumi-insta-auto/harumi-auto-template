@@ -64,6 +64,11 @@ jobs:
           with Image.open(src) as im:
               im.convert("RGB").save(dst, "JPEG", quality=92, optimize=True)
           print(f"JPEG ready: {dst} ({dst.stat().st_size//1024} KB)")
+          # カルーセルの日だけ slide_*.png がある
+          for png in sorted(Path("outputs").glob("slide_*.png")):
+              with Image.open(png) as im:
+                  im.convert("RGB").save(png.with_suffix(".jpg"), "JPEG", quality=92, optimize=True)
+              print(f"JPEG ready: {png.with_suffix('.jpg')}")
           PY
 
       - name: Push image to public images repo
@@ -97,7 +102,12 @@ jobs:
 
           cp "$GITHUB_WORKSPACE/outputs/post.jpg" post.jpg
           cp "$GITHUB_WORKSPACE/outputs/caption.txt" caption.txt
-          git add post.jpg caption.txt
+          rm -rf carousel
+          if ls "$GITHUB_WORKSPACE"/outputs/slide_*.jpg >/dev/null 2>&1; then
+            mkdir carousel
+            cp "$GITHUB_WORKSPACE"/outputs/slide_*.jpg carousel/
+          fi
+          git add -A
           # --allow-empty＝画像とキャプションが前回と1バイトも変わらなくても、必ず
           # コミットを1つ作ります。差分がゼロだと git commit は終了コード1を返し、
           # set -e が効いてジョブごと落ちてしまうためです（投稿は出せているのに
@@ -110,6 +120,12 @@ jobs:
           URL="https://raw.githubusercontent.com/${IMAGES_REPO}/${COMMIT}/post.jpg"
           echo "sha=${COMMIT}" >> "$GITHUB_OUTPUT"
           echo "image_url=${URL}" >> "$GITHUB_OUTPUT"
+          URLS=""
+          for f in carousel/slide_*.jpg; do
+            [ -e "$f" ] || continue
+            URLS="${URLS:+$URLS,}https://raw.githubusercontent.com/${IMAGES_REPO}/${COMMIT}/${f}"
+          done
+          echo "image_urls=${URLS}" >> "$GITHUB_OUTPUT"
           echo "✅ Image at ${URL}"
 
       - name: Post to Instagram
@@ -117,6 +133,7 @@ jobs:
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
           INSTAGRAM_ACCOUNT_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
           POST_IMAGE_URL: ${{ steps.push_image.outputs.image_url }}
+          POST_IMAGE_URLS: ${{ steps.push_image.outputs.image_urls }}
         run: python instagram_poster.py
 
       - name: Notify on failure (email)
