@@ -62,7 +62,9 @@ JST = timezone(timedelta(hours=9))
 # media_product_type ごとに取得を試みる insights 指標。
 # まとめて1回で叩き、ダメなら1指標ずつ叩き直す（指標名は API バージョンで変わるため）。
 INSIGHT_METRICS = {
-    "REELS": ["reach", "saved", "shares", "total_interactions", "views"],
+    # ig_reels_avg_watch_time＝リールの平均視聴時間（ミリ秒）＝「最後まで見られたか」
+    "REELS": ["reach", "saved", "shares", "total_interactions", "views",
+              "ig_reels_avg_watch_time"],
     "FEED": ["reach", "saved", "shares", "total_interactions", "views"],
     "CAROUSEL_CONTAINER": ["reach", "saved", "shares", "total_interactions"],
     "STORY": ["reach", "replies", "shares", "total_interactions"],

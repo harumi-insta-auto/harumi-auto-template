@@ -2,8 +2,8 @@
 
 note記事**『Claude Codeで毎日のインスタ投稿を自動化』の付録B**から参照される、コード一式です。
 
-Instagram に **毎日決まった時刻に自動で投稿する**仕組みが、Pythonファイル9本と
-GitHub Actionsのワークフロー2本でできています。
+Instagram に **毎日決まった時刻に自動で投稿する**仕組みが、Pythonファイル11本と
+GitHub Actionsのワークフロー3本でできています。
 
 ---
 
@@ -23,17 +23,20 @@ GitHub Actionsのワークフロー2本でできています。
 ```
 ├── .github/workflows/
 │   ├── daily_post.yml          … 毎日の投稿の手順書（第5章）
+│   ├── reel_probe.yml          … リールを公開せずに試す手順書（任意・手動で動かす）
 │   └── weekly_analytics.yml    … 週1回の数字収集の手順書（第7章）
 ├── content_generator.py        … 投稿の中身（文章＋画像）を作る（第4章）
 ├── episodes.py                 … 投稿文に書いてよい「実際に起きたこと」の一覧（第4章）
 ├── carousel_chapters.py        … カルーセル（複数枚の投稿）の中身と設定（任意・使わなくても動く）
-├── instagram_poster.py         … Instagramに投稿する（第3章）
+├── reels.py                    … リール（縦長の動画）を出す日と動画の置き場所（任意・使わなくても動く）
+├── tools/reel_maker.py         … リールの動画を Mac で作る小さな道具（任意・VOICEVOX を使う）
+├── instagram_poster.py         … Instagramに投稿する（第3章・「準備ができていない」と断られたら少し待って頼み直す）
 ├── notify.py                   … 失敗したときにメールで知らせる（第5章）
 ├── analytics_fetcher.py        … 数字を取ってくる（第7章）
 ├── analytics_report.py         … 数字をレポートにまとめる（第7章）
 ├── email_report.py             … レポートをメールで送る（第7章）
 ├── validation/validate.py      … 4つの疎通テストをまとめて実行する（第3章）
-├── tests/                      … 文章の整え方とカルーセルのテスト（API を使わない）
+├── tests/                      … 文章の整え方・カルーセル・リール・公開のやり直しのテスト（API を使わない）
 └── requirements.txt            … 必要な部品の一覧
 ```
 
@@ -61,6 +64,7 @@ GitHub Actionsのワークフロー2本でできています。
 | `REAL_EPISODES`（`episodes.py`） | **実際に起きたことの一覧**。ここに無い過去の出来事は書かせない |
 | `_fallback_content()` | 予備の文章（AIの生成が失敗した日に使われる） |
 | `CAROUSEL_START` ほか（`carousel_chapters.py`） | **任意**。カルーセルを出す日・曜日・回ごとの中身。`"YYYY-MM-DD"` のままなら出ない |
+| `REEL_START` ほか（`reels.py`） | **任意**。リールを出す日・曜日・動画の置き場所・声のクレジット。`"YYYY-MM-DD"` のままなら出ない |
 
 ### 📐 文章と見出しの整え方
 
@@ -70,13 +74,16 @@ GitHub Actionsのワークフロー2本でできています。
 - **見出し**：数字と助数詞、カタカナ語の途中では折らない
 - **年の取り違え**：AIに今日の日付を渡し、仕組みの話に実際の出来事が無い「去年」「◯年前」が出たら書き直させる
 
-`content_generator.py` を直したら、次の3つを実行してください（どれも API を使いません）。
+`content_generator.py` などを直したら、次のテストを実行してください（どれも API を使いません）。
 
 ```bash
 python tests/test_wrap_caption.py
 python tests/test_wrap_headline.py
 python tests/test_year_guard.py
 python tests/test_carousel.py
+python tests/test_reels.py
+python tests/test_reel_maker.py
+python tests/test_publish_retry.py
 ```
 
 ### 📝 `episodes.py` ── AIに、渡していない過去を書かせないために
@@ -119,6 +126,43 @@ noteの記事や資料を「1回ぶんずつ」に分けて、決まった曜日
 > 💬 Claude Codeへの頼み方の例：
 > 「この記事を5回に分けて、carousel_chapters.py の形でカルーセルの中身を書く案を出してください。
 > 記事に書いていないことは足さないでください。案は私が確かめてから入れます。」
+
+### 🎬 `reels.py` と `tools/reel_maker.py` ── カルーセルの回を、リール（動画）でも出す（任意）
+
+`carousel_chapters.py` の回を、読み上げつきの縦長の動画にして、決まった曜日の昼の枠に
+ふつうの投稿の代わりに出す部品です。**使わない人は何も書き換えなくてかまいません**
+（`REEL_START` が `"YYYY-MM-DD"` のままなら、毎回ふつうの投稿です）。
+
+1. **動画を作る（あなたの Mac で）**：VOICEVOX（無料のアプリ）を開いて、
+   `python tools/reel_maker.py 1` → `outputs/reel/ch01.mp4` と `ch01_cover.jpg` ができます。
+   声は `SPEAKER` の番号で選びます（`python tools/reel_maker.py --voices` で一覧）。
+   色は投稿と同じブランドカラーを使います。**できた動画は、必ず一度、最後まで見て聞いてください**
+2. **動画を置く**：公開リポジトリを1つ作り、`ch01.mp4`・`ch01_cover.jpg` … を push して、
+   そのコミットの番号を `reels.py` の `REEL_COMMIT` に書きます
+3. **公開せずに試す**：Actions の「Reel probe（公開しない試験）」を手動で動かし、FINISHED になるのを確かめます
+4. **出す日を決める**：`REEL_START` に第1回の日を書きます
+
+- キャプションはカルーセルと同じ文面に、**声のクレジット**（例：`VOICEVOX:ずんだもん`）を足したものです。
+  `reel_maker.py` が作り終えたときに表示する文を、`VOICE_CREDIT` に書き写してください。
+  **`VOICE_CREDIT` が空のあいだは、リールは出ません**（書き忘れたまま出さないため）
+- 🔴 **使う声の利用規約は、VOICEVOX の公式サイトであなた自身が読んでください**（キャラクターごとに条件が違います）
+- カルーセルとは**違う曜日**にしてください（`python tests/test_reels.py` が重なりを見ます）
+- 動く絵や効果音は入っていません。文字が順に出て、読み上げる形です
+
+> 💬 Claude Codeへの頼み方の例：
+> 「tools/reel_maker.py で第1回のリールを作ってください。読み間違えそうな言葉があれば、
+> READINGS に足す案を出してください。動画は私が見て聞いてから置きます。」
+
+### 🔁 公開の最後の一歩で断られたとき ── `instagram_poster.py`
+
+画像や動画の準備が終わった直後でも、Instagram が「まだ公開できる状態ではありません」
+（エラーの番号 9007）と返して、その回の投稿が欠けることがあります。
+エラーとしては失敗になり、知らせのメールも届きます。
+
+このテンプレートでは、**この番号のときだけ** 15秒待って最大3回まで頼み直します。
+同じ投稿は一度しか公開されないので、頼み直しても二重に投稿されることはありません。
+ほかのエラー（鍵の期限切れなど）は、すぐ失敗にします。
+ログに「⏳ まだ公開できる状態ではありません」と出ていたら、頼み直しが働いた回です。
 
 ### ⏰ 投稿時刻を変えるとき — 直す場所は5つあります
 

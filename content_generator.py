@@ -43,6 +43,7 @@ from PIL import Image, ImageDraw, ImageFont
 import carousel_chapters as carousel_cfg
 from carousel_chapters import CAROUSEL_CHAPTERS, PART_URLS
 from episodes import EPISODE_KEYS, episode_years, episodes_prompt_block
+import reels as reel_cfg
 
 ROOT = Path(__file__).parent
 OUT_DIR = ROOT / "outputs"
@@ -1724,6 +1725,80 @@ def carousel_hashtags() -> list[str]:
     return list(carousel_cfg.CAROUSEL_HASHTAGS) or list(CORE_HASHTAGS)
 
 
+# ==========================================================================
+# リール（縦長の動画）
+#   設定は reels.py に書きます（★書き換える場所はあちら）。
+#   REEL_START の日から、決まった曜日の昼の枠（"B"）だけ、ふつうの投稿の代わりに出します。
+#   動画はここでは作りません。reels.py の公開リポジトリに置いた動画の URL を渡すだけです。
+#   キャプションはカルーセルと同じ文面＋声のクレジット。中身の無い回の日・記事の URL が
+#   無い回の日・reels.py の設定が足りない日は、ふつうの投稿に戻ります。
+# ==========================================================================
+def pick_reel(date: datetime, slot: str) -> tuple[int, dict] | None:
+    """今回リールを出すなら (回の番号, 中身)。ふつうの投稿なら None。"""
+    if slot != reel_cfg.REEL_SLOT:
+        return None
+    no = reel_cfg.reel_chapter_no(date)
+    if not no:
+        return None
+    missing = reel_cfg.reel_ready()
+    if missing:
+        print(f"⚠️ リールの日ですが、ふつうの投稿にします：{missing}（reels.py）")
+        return None
+    chapter = CAROUSEL_CHAPTERS.get(no)
+    if not chapter or chapter["part"] not in PART_URLS:
+        return None
+    return no, chapter
+
+
+def reel_caption(no: int, chapter: dict) -> str:
+    """リールのキャプション。カルーセルと同じ文面に、声のクレジットを足す。"""
+    text = carousel_caption(no, chapter)
+    credit = reel_cfg.credit_block()
+    return f"{text}\n\n{credit}" if credit else text
+
+
+def write_reel_post_json(no: int, chapter: dict) -> None:
+    """post.json（media_type=REELS）。動画とカバー画像の URL もここに書く。"""
+    video_url, cover_url = reel_cfg.reel_urls(no)
+    caption = reel_caption(no, chapter)
+    hashtags = carousel_hashtags()
+    post_text = format_post_text(caption, hashtags)
+    (OUT_DIR / "caption.txt").write_text(caption, encoding="utf-8")
+    (OUT_DIR / "hashtags.txt").write_text(" ".join(hashtags), encoding="utf-8")
+    payload = {
+        "caption": caption,
+        "hashtags": hashtags,
+        "post_text": post_text,
+        "image": "post.png",
+        "media_type": "REELS",
+        "video_url": video_url,
+        "cover_url": cover_url,
+        "reel_chapter": no,
+        "pillar": "reel",
+        "mood": chapter["mood"],
+    }
+    (OUT_DIR / "post.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8",
+    )
+    print("\n" + "=" * 50)
+    print(post_text)
+    print("=" * 50)
+    print(f"\n🎬 video: {video_url}\n🖼  cover: {cover_url}")
+
+
+def save_reel_cover(no: int, dst: Path) -> None:
+    """カバー画像を post.png として置く（ワークフローの JPEG 変換と、投稿の記録のため）。"""
+    import urllib.request
+    _, cover_url = reel_cfg.reel_urls(no)
+    with urllib.request.urlopen(cover_url, timeout=60) as res:
+        data = res.read()
+    tmp = dst.with_suffix(".cover.jpg")
+    tmp.write_bytes(data)
+    with Image.open(tmp) as im:
+        im.convert("RGB").save(dst)
+    tmp.unlink()
+
+
 def _slide_base() -> tuple[Image.Image, ImageDraw.ImageDraw]:
     """どのスライドにも共通の土台（背景とアカウント名）。"""
     img = gradient_background(CANVAS_W, CANVAS_H, BASE, BASE_DARK)
@@ -1854,6 +1929,15 @@ def main():
     kind = "休日" if is_weekend(date) else "平日"
     print(f"📅 {date.strftime('%Y-%m-%d')}（{wd}・{kind}）"
           f" {TIME_SLOTS[slot]['label']}枠 → 柱{pillar}（{PILLARS[pillar]['name']}）")
+
+    reel = pick_reel(date, slot)
+    if reel:
+        no, chapter = reel
+        print(f"🎬 リールの日：第{no}{carousel_cfg.CAROUSEL_UNIT}「{chapter['title']}」")
+        save_reel_cover(no, OUT_DIR / "post.png")
+        if not args.dry_run:
+            write_reel_post_json(no, chapter)
+        return
 
     carousel = pick_carousel(date, slot)
     if carousel:

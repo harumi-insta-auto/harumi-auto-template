@@ -1,0 +1,30 @@
+name: Reel probe (公開しない試験)
+
+# リールのコンテナを作り、Instagram が動画を受け取れるか（FINISHED になるか）だけ確かめる。
+# media_publish は呼ばない＝アカウントには何も出ない（コンテナは24時間で期限切れ）。
+# 手動でだけ動かす（Actions の画面で「Run workflow」→ 試す回の番号）。スケジューラには登録しない。
+# 先に reels.py の REEL_REPO と REEL_COMMIT を書き、動画を公開リポジトリに push しておく。
+on:
+  workflow_dispatch:
+    inputs:
+      chapter:
+        description: "試す回の番号（1から）"
+        required: true
+        default: "1"
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Create reel container (no publish)
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_ACCOUNT_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+        run: python instagram_poster.py --probe-reel "${{ github.event.inputs.chapter }}"

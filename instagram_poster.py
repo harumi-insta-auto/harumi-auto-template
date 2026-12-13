@@ -45,7 +45,9 @@ GRAPH_BASE = f"{GRAPH_API_HOST.rstrip('/')}/{GRAPH_API_VERSION}"
 # REELS / 動画 STORIES は処理が長い (Meta 側のトランスコード)。
 # 画像系の 60s だとタイムアウトしがちなので分けておく。
 WAIT_TIMEOUT_IMAGE = 60
-WAIT_TIMEOUT_VIDEO = 180
+WAIT_TIMEOUT_VIDEO = 300   # 公式の推奨＝1分に1回・最大5分
+WAIT_INTERVAL_IMAGE = 3
+WAIT_INTERVAL_VIDEO = 60
 
 
 def _check_response(res: requests.Response, label: str) -> dict:
@@ -143,7 +145,8 @@ def create_media_container(
 
 
 def wait_until_ready(creation_id: str, access_token: str,
-                     max_wait_sec: int = WAIT_TIMEOUT_IMAGE) -> None:
+                     max_wait_sec: int = WAIT_TIMEOUT_IMAGE,
+                     interval: int = WAIT_INTERVAL_IMAGE) -> None:
     """container が FINISHED になるまで待機"""
     deadline = time.time() + max_wait_sec
     while time.time() < deadline:
@@ -159,26 +162,55 @@ def wait_until_ready(creation_id: str, access_token: str,
             return
         if status == "ERROR":
             raise RuntimeError(f"Container processing error: {body}")
-        time.sleep(3)
+        if status == "EXPIRED":
+            raise RuntimeError(f"Container expired: {body}")
+        time.sleep(interval)
     raise TimeoutError(f"Container did not become FINISHED in {max_wait_sec}s")
 
 
+# media_publish が「まだ公開する準備ができていません」(code 9007) を返すことがある。
+# 実際に、コンテナが FINISHED になった直後にこれで断られ、1枠欠けたことがある。
+# 同じ creation_id は一度しか公開されないので、待ってやり直しても二重投稿にはならない。
+PUBLISH_NOT_READY_CODE = 9007
+PUBLISH_RETRY_MAX = 3        # やり直しの回数（最初の1回は含まない）
+PUBLISH_RETRY_WAIT = 15      # やり直しの前に待つ秒数
+
+
+def _is_not_ready(res: requests.Response) -> bool:
+    try:
+        err = res.json().get("error", {})
+    except ValueError:
+        return False
+    return err.get("code") == PUBLISH_NOT_READY_CODE
+
+
 def publish_media(ig_user_id: str, access_token: str,
-                  creation_id: str) -> str:
-    """media_publish を呼び出して投稿を確定。Instagram media ID を返す"""
+                  creation_id: str, retry_wait: float = PUBLISH_RETRY_WAIT) -> str:
+    """media_publish を呼び出して投稿を確定。Instagram media ID を返す。
+
+    「準備ができていません」(9007) のときだけ、待って最大3回やり直す。
+    ほかのエラーはすぐ raise する。
+    """
     print("🚀 投稿を公開中...")
-    res = requests.post(
-        f"{GRAPH_BASE}/{ig_user_id}/media_publish",
-        data={
-            "creation_id": creation_id,
-            "access_token": access_token,
-        },
-        timeout=60,
-    )
-    body = _check_response(res, "media_publish")
-    media_id = body["id"]
-    print(f"✅ 投稿完了 media_id: {media_id}")
-    return media_id
+    for attempt in range(PUBLISH_RETRY_MAX + 1):
+        res = requests.post(
+            f"{GRAPH_BASE}/{ig_user_id}/media_publish",
+            data={
+                "creation_id": creation_id,
+                "access_token": access_token,
+            },
+            timeout=60,
+        )
+        if not res.ok and _is_not_ready(res) and attempt < PUBLISH_RETRY_MAX:
+            print(f"⏳ まだ公開できる状態ではありません（9007）。"
+                  f"{retry_wait:g}秒待ってやり直します（{attempt + 1}/{PUBLISH_RETRY_MAX}）")
+            time.sleep(retry_wait)
+            continue
+        body = _check_response(res, "media_publish")
+        media_id = body["id"]
+        print(f"✅ 投稿完了 media_id: {media_id}")
+        return media_id
+    raise RuntimeError("unreachable")
 
 
 def _resolve_share_to_feed() -> bool:
@@ -192,6 +224,26 @@ def _label(media_type: str, is_video: bool) -> str:
     if media_type == "STORIES":
         return "動画ストーリー" if is_video else "ストーリー"
     return "フィード"
+
+
+def probe_reel(no: int, ig_user_id: str, access_token: str) -> None:
+    """IG に出さない試験。リールのコンテナを作り、FINISHED になるかだけ見る。
+
+    media_publish は呼ばない＝アカウントには何も出ない（コンテナは24時間で期限切れになる）。
+    """
+    from reels import REEL_COMMIT, REEL_REPO, reel_urls
+    if "/" not in REEL_REPO or REEL_REPO.startswith("あなたの") or len(REEL_COMMIT) != 40:
+        print("❌ reels.py の REEL_REPO と REEL_COMMIT を先に書いてください")
+        sys.exit(1)
+    video_url, cover_url = reel_urls(no)
+    print(f"🧪 リールの試験（公開しない）：第{no}回")
+    creation_id = create_media_container(
+        ig_user_id, access_token, video_url=video_url, cover_url=cover_url,
+        media_type="REELS", share_to_feed=True,
+    )
+    wait_until_ready(creation_id, access_token,
+                     max_wait_sec=WAIT_TIMEOUT_VIDEO, interval=WAIT_INTERVAL_VIDEO)
+    print(f"✅ FINISHED になった（creation_id={creation_id}）。media_publish は呼んでいない＝IG には出ていない")
 
 
 def main():
@@ -210,6 +262,10 @@ def main():
         print(f"❌ 環境変数が未設定: {', '.join(missing)}")
         sys.exit(1)
 
+    if len(sys.argv) >= 3 and sys.argv[1] == "--probe-reel":
+        probe_reel(int(sys.argv[2]), ig_user_id, access_token)
+        return
+
     if not POST_JSON.exists():
         print("❌ outputs/post.json が見つかりません。"
               "先に content_generator.py を実行してください")
@@ -217,6 +273,9 @@ def main():
 
     post = json.loads(POST_JSON.read_text(encoding="utf-8"))
     media_type = post.get("media_type", "IMAGE").upper()
+    # リール：動画は reels.py の公開リポジトリに置いてあり、URL は post.json に書かれている
+    video_url = video_url or post.get("video_url")
+    cover_url = cover_url or post.get("cover_url")
     has_video_field = bool(post.get("video"))
     is_video = media_type == "REELS" or (media_type == "STORIES" and has_video_field)
 
@@ -272,8 +331,11 @@ def main():
         share_to_feed=share_to_feed,
     )
 
-    wait_timeout = WAIT_TIMEOUT_VIDEO if is_video else WAIT_TIMEOUT_IMAGE
-    wait_until_ready(creation_id, access_token, max_wait_sec=wait_timeout)
+    if is_video:
+        wait_until_ready(creation_id, access_token,
+                         max_wait_sec=WAIT_TIMEOUT_VIDEO, interval=WAIT_INTERVAL_VIDEO)
+    else:
+        wait_until_ready(creation_id, access_token, max_wait_sec=WAIT_TIMEOUT_IMAGE)
     publish_media(ig_user_id, access_token, creation_id)
     print(f"\n🎉 Instagram への自動{_label(media_type, is_video)}投稿が完了しました")
 

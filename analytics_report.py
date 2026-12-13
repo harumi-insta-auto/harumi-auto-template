@@ -297,7 +297,8 @@ def build_data_section(account_rows, media_rows) -> tuple[str, dict]:
     # --- ★A/Bテスト（このアカウント観測の主目的） ---
     # カルーセルは普通の投稿と中身が違うので、時間帯の比較には混ぜない
     auto_posts = [p for p in posts if _slot_of(p) in AB_SLOTS
-                  and p.get("media_type") != "CAROUSEL_ALBUM"]
+                  and p.get("media_type") != "CAROUSEL_ALBUM"
+                  and p.get("media_product_type") != "REELS"]   # リールも別の中身なので混ぜない
     by_slot: dict[str, list[dict]] = defaultdict(list)
     for p in auto_posts:
         by_slot[_slot_of(p)].append(p)
@@ -419,6 +420,22 @@ def build_data_section(account_rows, media_rows) -> tuple[str, dict]:
             lines.append(f"| {PRODUCT_TYPE_JP.get(t, t)} | {s['count']} | "
                          f"{_fmt(s['avg_reach'], 1)} | {_fmt(s['avg_engagement'], 1)} | "
                          f"{_fmt(s['avg_saved'], 1)} |")
+        lines.append("")
+
+    # --- リール：最後まで見られたか＝平均視聴時間 ---
+    reels = [p for p in posts if p.get("media_product_type") == "REELS"]
+    if reels:
+        lines.append("## リール（全期間・新しい順）")
+        lines.append("| 投稿日 | リーチ | 再生 | いいね | 平均視聴（秒） | 内容 |")
+        lines.append("|---|---|---|---|---|---|")
+        for p in sorted(reels, key=lambda x: x.get("created_at") or "", reverse=True):
+            ms = _num(p.get("ig_reels_avg_watch_time"))
+            watch = f"{ms / 1000:.1f}" if ms is not None else "―"
+            head = (p.get("caption_head") or "").replace("|", "/")[:30]
+            lines.append(
+                f"| {p.get('created_date_jst') or '―'} | {_fmt(p.get('reach'))} | {_fmt(p.get('views'))} | "
+                f"{_fmt(p.get('like_count'))} | {watch} | {head} |"
+            )
         lines.append("")
 
     # --- 推移トレンド ---
