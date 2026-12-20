@@ -42,7 +42,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import carousel_chapters as carousel_cfg
 from carousel_chapters import CAROUSEL_CHAPTERS, PART_URLS
-from episodes import EPISODE_KEYS, episode_years, episodes_prompt_block
+from episodes import EPISODE_KEYS, episode_years, episodes_prompt_block, real_episodes
 import reels as reel_cfg
 
 ROOT = Path(__file__).parent
@@ -611,7 +611,7 @@ def _facts_context(date: datetime | None = None, strict: bool = False) -> str:
 
     if date is not None:
         base += (
-            f"　・今日は {date.year}年{date.month}月{date.day}日 です。年を推測しないでください。"
+            f"　・今日は {date.year}年{date.month}月{date.day}日 です。年・月・週を推測しないでください。"
             "裏づけのない年について『去年』『昨年』『◯年前』とは書かないでください。\n"
         )
 
@@ -628,7 +628,11 @@ def _facts_context(date: datetime | None = None, strict: bool = False) -> str:
         )
         base += block
         if date is not None:
-            base += "　※一覧の出来事を書くときは、かっこの中の言い方（今年の6月 など）に合わせてください。\n"
+            base += (
+                "　※一覧の出来事を書くときは、かっこの中の言い方"
+                "（先週の金曜・今月4日・先月・今年の6月 など）に合わせてください。"
+                "かっこの中に『先月』『先週』と無い出来事を『先月』『先週』とは書かないでください。\n"
+            )
     else:
         # episodes.py がまだ雛形のまま＝渡せる過去がひとつも無い状態。
         # 「一覧から選べ」と言いながら一覧を出さないのがいちばん危ないので、
@@ -1258,6 +1262,49 @@ def _year_violation(content: dict, today: datetime | None) -> str | None:
     return None
 
 
+# --- 月・週の取り違えガード -------------------------------------------------
+# 年と同じことが月と週でも起きます。今月の出来事を「先月」と書いても、エラーは出ません。
+#   ①出来事に「先週の金曜」「今月4日」「先月（11月）」のような言い方を添えて渡す（episodes.py）
+#   ②「先月」「今月」「先週」の文と、その次の2文が指す出来事が、どれもその時期に無ければ弾く
+# ※どの出来事の話か見分けられない文（「先月は寒い日が多かった」など）は拾いません。
+MONTH_WORD_RE = re.compile(r"先月|今月|先週")
+
+
+def _month_word_ok(word: str, when: str, today: datetime) -> bool:
+    d = datetime.strptime(when, "%Y-%m-%d")
+    months = (today.year - d.year) * 12 + today.month - d.month
+    if word == "先月":
+        return months == 1
+    if word == "今月":
+        return months == 0
+    return 1 <= (today.date() - d.date()).days <= 13   # 先週
+
+
+def _month_violation(content: dict, today: datetime | None) -> str | None:
+    """「先月」「今月」「先週」が、指している出来事の日付と合わなければ、その語を返す。
+
+    出来事は episodes.py の keys（と、あれば month_keys）で見分けます。
+    かぎかっこの中の語は引用とみなして見ません。
+    ★これも網ではなく最後の砦です。本命は出来事に言い方を添えて渡すこと（episodes.py）。
+    """
+    if today is None:
+        return None
+    # 行の折り返しで文が割れないよう、段落の切れ目（空行）以外の改行は先に取る
+    text = re.sub(r"(?<!\n)\n(?!\n)", "", content["caption"])
+    sents = [s for s in SENTENCE_SPLIT_RE.split(text) if s.strip()]
+    for i, sentence in enumerate(sents):
+        bare = re.sub(r"「[^」]*」|『[^』]*』", "", sentence)
+        m = MONTH_WORD_RE.search(bare)
+        if not m:
+            continue
+        window = "".join(sents[i:i + 3])
+        hits = [e for e in real_episodes()
+                if any(k in window for k in e["keys"] + e.get("month_keys", []))]
+        if hits and not any(_month_word_ok(m.group(0), e["when"], today) for e in hits):
+            return f"{m.group(0)}（{hits[-1]['when']}の出来事）"
+    return None
+
+
 def _find_violation(content: dict, weekend: bool, slot: str,
                     today: datetime | None = None) -> tuple[str, str, str] | None:
     """土日ガード・時間帯ガード・創作ガードをまとめて評価し、(種別, 検出語, 重さ) を返す。
@@ -1280,6 +1327,9 @@ def _find_violation(content: dict, weekend: bool, slot: str,
     if hit:
         return ("事実", hit, "heavy")
     hit = _year_violation(content, today)
+    if hit:
+        return ("事実", hit, "heavy")
+    hit = _month_violation(content, today)
     if hit:
         return ("事実", hit, "heavy")
     return None

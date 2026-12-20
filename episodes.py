@@ -28,6 +28,9 @@
   - `keys` は「この出来事の話をしている」と機械的に見分けるための語です
     （content_generator.py の創作ガードが、過去形＋不具合語の組み合わせを
     見つけたときに、この語があれば「一覧から選んで書いた」とみなして通します）。
+  - `month_keys` は書かなくてもかまいません（任意）。「先月」「先週」の取り違えを
+    見張るときだけに使う、見分けの語です。`keys` の語が投稿文に出にくい出来事に
+    足してください（`keys` に足すと、創作ガードの見逃しが増えるので分けています）。
   - 他人の名前やアカウント名は入れないでください。
 
   ⚠️ **埋めないうちは、空のままで大丈夫です。** 下の例は `when` が "YYYY-MM-DD" の
@@ -39,7 +42,7 @@
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 # 実際に起きたこと。投稿文で過去の出来事に触れるときは、ここから1つだけ選ばせる。
 #
@@ -88,12 +91,28 @@ EPISODE_KEYS: list[str] = [k for e in real_episodes() for k in e["keys"]]
 
 
 def relative_year_label(when: str, today: date) -> str:
-    """'2026-06-19' を今日から見た言い方（今年の6月／去年の6月／2025年6月）にする。
+    """'2026-06-19' を今日から見た言い方にする。
+
+    昨日／先週の金曜／今月4日／先月（11月）／今年の6月／去年の6月／2025年6月
 
     ★AIは、今日が何年かを知りません。日付だけ渡すと、年を推測して
       今年の出来事を「去年」と書くことがあります。言い方まで渡しておきます。
+    ★月と週も同じです。「今年の12月」とだけ渡すと、今月の出来事を
+      「先月」と書くことがあります。近い出来事は、月・週まで言い方を渡します。
     """
     d = date.fromisoformat(when)
+    if (today - d).days == 1:
+        return "昨日"
+    # 先週＝月曜始まりで1つ前の週。今月・先月は暦どおり。
+    weeks = ((today - timedelta(days=today.weekday()))
+             - (d - timedelta(days=d.weekday()))).days // 7
+    months = (today.year - d.year) * 12 + today.month - d.month
+    if weeks == 1:
+        return f"先週の{'月火水木金土日'[d.weekday()]}曜"
+    if months == 0:
+        return f"今月{d.day}日"
+    if months == 1:
+        return f"先月（{d.month}月）"
     if d.year == today.year:
         return f"今年の{d.month}月"
     if d.year == today.year - 1:
@@ -104,7 +123,7 @@ def relative_year_label(when: str, today: date) -> str:
 def episodes_prompt_block(today: date | None = None) -> str:
     """プロンプトに差し込む【実際に起きたこと】の一覧。空なら空文字を返す。
 
-    today を渡すと、日付のあとに今日から見た言い方（今年の6月 など）を添える。
+    today を渡すと、日付のあとに今日から見た言い方（先週の金曜・今年の6月 など）を添える。
     """
     episodes = real_episodes()
     if not episodes:

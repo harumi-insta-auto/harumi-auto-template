@@ -36,7 +36,7 @@ GitHub Actionsのワークフロー3本でできています。
 ├── analytics_report.py         … 数字をレポートにまとめる（第7章）
 ├── email_report.py             … レポートをメールで送る（第7章）
 ├── validation/validate.py      … 4つの疎通テストをまとめて実行する（第3章）
-├── tests/                      … 文章の整え方・カルーセル・リール・公開のやり直しのテスト（API を使わない）
+├── tests/                      … 文章の整え方・年と月の取り違え・カルーセル・リール・公開のやり直しのテスト（API を使わない）
 └── requirements.txt            … 必要な部品の一覧
 ```
 
@@ -73,6 +73,7 @@ GitHub Actionsのワークフロー3本でできています。
 - **キャプション**：1文ごとに段落を分け、読点のあとで改行して、1行を短くする
 - **見出し**：数字と助数詞、カタカナ語の途中では折らない
 - **年の取り違え**：AIに今日の日付を渡し、仕組みの話に実際の出来事が無い「去年」「◯年前」が出たら書き直させる
+- **月・週の取り違え**：出来事に「先週の金曜」「今月4日」「先月（11月）」のような言い方を添えて渡し、「先月」「今月」「先週」が出来事の日付と合わなければ書き直させる
 
 `content_generator.py` などを直したら、次のテストを実行してください（どれも API を使いません）。
 
@@ -80,6 +81,7 @@ GitHub Actionsのワークフロー3本でできています。
 python tests/test_wrap_caption.py
 python tests/test_wrap_headline.py
 python tests/test_year_guard.py
+python tests/test_month_guard.py
 python tests/test_carousel.py
 python tests/test_reels.py
 python tests/test_reel_maker.py
